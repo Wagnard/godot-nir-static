@@ -1,0 +1,340 @@
+diff --git a/godot-mesa/src/compiler/nir/nir.c b/godot-mesa/src/compiler/nir/nir.c
+index 95932c3..02516b4 100644
+--- a/godot-mesa/src/compiler/nir/nir.c
++++ b/godot-mesa/src/compiler/nir/nir.c
+@@ -2913,6 +2913,7 @@ nir_get_shader_call_payload_src(nir_intrinsic_instr *call)
+    case nir_intrinsic_execute_callable:
+    case nir_intrinsic_rt_execute_callable:
+    case nir_intrinsic_hit_object_execute_shader:
++   case nir_intrinsic_hit_object_get_attributes:
+       return &call->src[1];
+    default:
+       UNREACHABLE("Not a call intrinsic");
+diff --git a/godot-mesa/src/compiler/nir/nir_intrinsics.py b/godot-mesa/src/compiler/nir/nir_intrinsics.py
+index c64bcb5..6cd5a10 100644
+--- a/godot-mesa/src/compiler/nir/nir_intrinsics.py
++++ b/godot-mesa/src/compiler/nir/nir_intrinsics.py
+@@ -715,6 +715,12 @@ intrinsic("hit_object_get_world_ray_origin", src_comp=[-1], dest_comp=3, bit_siz
+ intrinsic("hit_object_get_world_ray_direction", src_comp=[-1], dest_comp=3, bit_sizes=[32], flags=[CAN_ELIMINATE])
+ intrinsic("hit_object_get_object_ray_origin", src_comp=[-1], dest_comp=3, bit_sizes=[32], flags=[CAN_ELIMINATE])
+ intrinsic("hit_object_get_object_ray_direction", src_comp=[-1], dest_comp=3, bit_sizes=[32], flags=[CAN_ELIMINATE])
++# One column of the hit's 3x4 transforms, as load_ray_object_to_world / load_ray_world_to_object.
++intrinsic("hit_object_get_object_to_world", src_comp=[-1], dest_comp=3, bit_sizes=[32], indices=[COLUMN], flags=[CAN_ELIMINATE])
++intrinsic("hit_object_get_world_to_object", src_comp=[-1], dest_comp=3, bit_sizes=[32], indices=[COLUMN], flags=[CAN_ELIMINATE])
++# The hit's attributes, written into the variable src[1] derefs (a call's payload: nir_get_shader_call_payload_src()).
++# src[] = { hit_object, attributes }
++intrinsic("hit_object_get_attributes", src_comp=[-1, -1])
+ 
+ # Initialize a ray query
+ #
+diff --git a/godot-mesa/src/compiler/nir/nir_opt_access.c b/godot-mesa/src/compiler/nir/nir_opt_access.c
+index 6816aca..b966760 100644
+--- a/godot-mesa/src/compiler/nir/nir_opt_access.c
++++ b/godot-mesa/src/compiler/nir/nir_opt_access.c
+@@ -166,6 +166,7 @@ gather_intrinsic(struct access_state *state, nir_intrinsic_instr *instr)
+    case nir_intrinsic_execute_callable:
+    case nir_intrinsic_hit_object_trace_ray:
+    case nir_intrinsic_hit_object_execute_shader:
++   case nir_intrinsic_hit_object_get_attributes:
+       state->has_calls = true;
+       break;
+ 
+diff --git a/godot-mesa/src/compiler/nir/nir_opt_combine_stores.c b/godot-mesa/src/compiler/nir/nir_opt_combine_stores.c
+index 64469a5..df7e45a 100644
+--- a/godot-mesa/src/compiler/nir/nir_opt_combine_stores.c
++++ b/godot-mesa/src/compiler/nir/nir_opt_combine_stores.c
+@@ -371,7 +371,8 @@ combine_stores_block(struct combine_stores_state *state, nir_block *block)
+       case nir_intrinsic_rt_trace_ray:
+       case nir_intrinsic_rt_execute_callable:
+       case nir_intrinsic_hit_object_trace_ray:
+-      case nir_intrinsic_hit_object_execute_shader: {
++      case nir_intrinsic_hit_object_execute_shader:
++      case nir_intrinsic_hit_object_get_attributes: {
+          nir_deref_instr *payload =
+             nir_src_as_deref(*nir_get_shader_call_payload_src(intrin));
+          combine_stores_with_deref(state, payload);
+diff --git a/godot-mesa/src/compiler/nir/nir_opt_copy_prop_vars.c b/godot-mesa/src/compiler/nir/nir_opt_copy_prop_vars.c
+index 79b8748..e95d4c7 100644
+--- a/godot-mesa/src/compiler/nir/nir_opt_copy_prop_vars.c
++++ b/godot-mesa/src/compiler/nir/nir_opt_copy_prop_vars.c
+@@ -199,7 +199,8 @@ gather_vars_written(struct copy_prop_var_state *state,
+          case nir_intrinsic_rt_trace_ray:
+          case nir_intrinsic_rt_execute_callable:
+          case nir_intrinsic_hit_object_trace_ray:
+-         case nir_intrinsic_hit_object_execute_shader: {
++         case nir_intrinsic_hit_object_execute_shader:
++         case nir_intrinsic_hit_object_get_attributes: {
+             nir_deref_instr *payload =
+                nir_src_as_deref(*nir_get_shader_call_payload_src(intrin));
+ 
+@@ -1300,7 +1301,8 @@ copy_prop_vars_block(struct copy_prop_var_state *state,
+       case nir_intrinsic_rt_trace_ray:
+       case nir_intrinsic_rt_execute_callable:
+       case nir_intrinsic_hit_object_trace_ray:
+-      case nir_intrinsic_hit_object_execute_shader: {
++      case nir_intrinsic_hit_object_execute_shader:
++      case nir_intrinsic_hit_object_get_attributes: {
+          if (debug)
+             dump_instr(instr);
+ 
+diff --git a/godot-mesa/src/compiler/nir/nir_opt_dead_write_vars.c b/godot-mesa/src/compiler/nir/nir_opt_dead_write_vars.c
+index 38abdd2..ed1420f 100644
+--- a/godot-mesa/src/compiler/nir/nir_opt_dead_write_vars.c
++++ b/godot-mesa/src/compiler/nir/nir_opt_dead_write_vars.c
+@@ -181,7 +181,8 @@ remove_dead_write_vars_local(nir_shader *shader, nir_block *block,
+       case nir_intrinsic_trace_ray:
+       case nir_intrinsic_rt_trace_ray:
+       case nir_intrinsic_hit_object_trace_ray:
+-      case nir_intrinsic_hit_object_execute_shader: {
++      case nir_intrinsic_hit_object_execute_shader:
++      case nir_intrinsic_hit_object_get_attributes: {
+          /* Mark payload as it can be used by the callees */
+          nir_deref_instr *src = nir_src_as_deref(*nir_get_shader_call_payload_src(intrin));
+          clear_unused_for_read(unused_writes, src);
+diff --git a/godot-mesa/src/compiler/spirv/spirv_to_nir.c b/godot-mesa/src/compiler/spirv/spirv_to_nir.c
+index 27c3313..3e7a15a 100644
+--- a/godot-mesa/src/compiler/spirv/spirv_to_nir.c
++++ b/godot-mesa/src/compiler/spirv/spirv_to_nir.c
+@@ -6298,6 +6298,38 @@ vtn_handle_hit_object_intrinsic(struct vtn_builder *b, SpvOp opcode,
+    case SpvOpHitObjectGetObjectRayDirectionEXT:
+       vtn_push_nir_ssa(b, w[2], hit_object_load(b, nir_intrinsic_hit_object_get_object_ray_direction, w[3], 3, 32));
+       break;
++   case SpvOpHitObjectGetObjectToWorldEXT:
++   case SpvOpHitObjectGetWorldToObjectEXT: {
++      /* A 4-column, 3-row matrix, one column per intrinsic, as the
++       * ObjectToWorldKHR / WorldToObjectKHR built-ins.
++       */
++      const struct glsl_type *type = vtn_get_type(b, w[1])->type;
++      vtn_fail_if(!glsl_type_is_matrix(type) || glsl_get_matrix_columns(type) != 4 ||
++                  glsl_get_vector_elements(type) != 3,
++                  "The result of a hit object transform must be a 4-column, 3-row matrix");
++      const nir_intrinsic_op op = opcode == SpvOpHitObjectGetObjectToWorldEXT ?
++                                  nir_intrinsic_hit_object_get_object_to_world :
++                                  nir_intrinsic_hit_object_get_world_to_object;
++      struct vtn_ssa_value *ssa = vtn_create_ssa_value(b, type);
++      for (unsigned i = 0; i < 4; i++) {
++         intrin = nir_intrinsic_instr_create(b->nb.shader, op);
++         intrin->src[0] = nir_src_for_ssa(&vtn_nir_deref(b, w[3])->def);
++         nir_intrinsic_set_column(intrin, i);
++         nir_def_init(&intrin->instr, &intrin->def, 3, 32);
++         nir_builder_instr_insert(&b->nb, &intrin->instr);
++         ssa->elems[i]->def = &intrin->def;
++      }
++      vtn_push_ssa_value(b, w[2], ssa);
++      break;
++   }
++   case SpvOpHitObjectGetAttributesEXT:
++      /* The hit's attributes go into a HitObjectAttributeEXT variable. */
++      intrin = nir_intrinsic_instr_create(b->nb.shader,
++                                          nir_intrinsic_hit_object_get_attributes);
++      intrin->src[0] = nir_src_for_ssa(&vtn_nir_deref(b, w[1])->def);
++      intrin->src[1] = nir_src_for_ssa(&vtn_nir_deref(b, w[2])->def);
++      nir_builder_instr_insert(&b->nb, &intrin->instr);
++      break;
+    default:
+       vtn_fail_with_opcode("Unsupported hit object opcode", opcode);
+    }
+@@ -6825,6 +6857,9 @@ vtn_handle_body_instruction(struct vtn_builder *b, SpvOp opcode,
+    case SpvOpHitObjectGetWorldRayDirectionEXT:
+    case SpvOpHitObjectGetObjectRayOriginEXT:
+    case SpvOpHitObjectGetObjectRayDirectionEXT:
++   case SpvOpHitObjectGetObjectToWorldEXT:
++   case SpvOpHitObjectGetWorldToObjectEXT:
++   case SpvOpHitObjectGetAttributesEXT:
+       vtn_handle_hit_object_intrinsic(b, opcode, w, count);
+       break;
+ 
+diff --git a/godot-mesa/src/compiler/spirv/vtn_variables.c b/godot-mesa/src/compiler/spirv/vtn_variables.c
+index da4d575..ed21b18 100644
+--- a/godot-mesa/src/compiler/spirv/vtn_variables.c
++++ b/godot-mesa/src/compiler/spirv/vtn_variables.c
+@@ -1885,6 +1885,14 @@ vtn_storage_class_to_mode(struct vtn_builder *b,
+       mode = vtn_variable_mode_ray_payload;
+       nir_mode = nir_var_shader_temp;
+       break;
++   case SpvStorageClassHitObjectAttributeEXT:
++      /* What OpHitObjectGetAttributesEXT writes: a variable of the shader
++       * that only that call writes, as a ray payload is the caller's own
++       * variable that its calls write.
++       */
++      mode = vtn_variable_mode_ray_payload;
++      nir_mode = nir_var_shader_temp;
++      break;
+    case SpvStorageClassIncomingRayPayloadKHR:
+       mode = vtn_variable_mode_ray_payload_in;
+       nir_mode = nir_var_shader_call_data;
+diff --git a/godot-mesa/src/microsoft/compiler/dxil_enums.h b/godot-mesa/src/microsoft/compiler/dxil_enums.h
+index fb350ce..3a190d7 100644
+--- a/godot-mesa/src/microsoft/compiler/dxil_enums.h
++++ b/godot-mesa/src/microsoft/compiler/dxil_enums.h
+@@ -254,6 +254,7 @@ enum dxil_attr_kind {
+    DXIL_ATTR_KIND_NO_UNWIND = 18,
+    DXIL_ATTR_KIND_READ_NONE = 20,
+    DXIL_ATTR_KIND_READ_ONLY = 21,
++   DXIL_ATTR_KIND_ARG_MEM_ONLY = 45, /* LLVM's ATTR_KIND_ARGMEMONLY. */
+ };
+ 
+ enum dxil_input_primitive {
+diff --git a/godot-mesa/src/microsoft/compiler/dxil_function.c b/godot-mesa/src/microsoft/compiler/dxil_function.c
+index d0d1d21..13aa4b1 100644
+--- a/godot-mesa/src/microsoft/compiler/dxil_function.c
++++ b/godot-mesa/src/microsoft/compiler/dxil_function.c
+@@ -145,6 +145,8 @@ static struct  predefined_func_descr predefined_funcs[] = {
+ {"dx.op.maybeReorderThread", "v", "iHii", DXIL_ATTR_KIND_NO_UNWIND},
+ {"dx.op.hitObject_StateScalar", "O", "iH", DXIL_ATTR_KIND_READ_NONE},
+ {"dx.op.hitObject_StateVector", "O", "iHi", DXIL_ATTR_KIND_READ_NONE},
++{"dx.op.hitObject_StateMatrix", "O", "iHii", DXIL_ATTR_KIND_READ_NONE},
++{"dx.op.hitObject_Attributes", "v", "iH*s", DXIL_ATTR_KIND_ARG_MEM_ONLY}, /* nounwind argmemonly, as DXC. */
+ {"dx.op.rayQuery_TraceRayInline", "v", "ii@iiffffffff", DXIL_ATTR_KIND_NO_UNWIND},
+ {"dx.op.rayQuery_Abort", "v", "ii", DXIL_ATTR_KIND_NO_UNWIND},
+ {"dx.op.rayQuery_Proceed", "b", "ii", DXIL_ATTR_KIND_NO_UNWIND},
+diff --git a/godot-mesa/src/microsoft/compiler/dxil_nir.c b/godot-mesa/src/microsoft/compiler/dxil_nir.c
+index 34e9ba6..4cc97b7 100644
+--- a/godot-mesa/src/microsoft/compiler/dxil_nir.c
++++ b/godot-mesa/src/microsoft/compiler/dxil_nir.c
+@@ -2908,7 +2908,8 @@ lower_rt_payload_to_temp(nir_builder *b,
+    } else if (intr->intrinsic == nir_intrinsic_hit_object_trace_ray) {
+       src_index = 11;
+    } else if (intr->intrinsic == nir_intrinsic_execute_callable ||
+-              intr->intrinsic == nir_intrinsic_hit_object_execute_shader) {
++              intr->intrinsic == nir_intrinsic_hit_object_execute_shader ||
++              intr->intrinsic == nir_intrinsic_hit_object_get_attributes) {
+       src_index = 1;
+    } else {
+       return false;
+@@ -2936,7 +2937,11 @@ lower_rt_payload_to_temp(nir_builder *b,
+    nir_variable *tmp = nir_local_variable_create(b->impl, var->type, NULL);
+    nir_deref_instr *tmp_deref  = nir_build_deref_var(b, tmp);
+ 
+-   nir_copy_deref(b, tmp_deref, deref);
++   /* HitObject::GetAttributes only writes its argument (DXC: an alloca, the
++    * call, then loads): nothing to copy in.
++    */
++   if (intr->intrinsic != nir_intrinsic_hit_object_get_attributes)
++      nir_copy_deref(b, tmp_deref, deref);
+    nir_src_rewrite(&intr->src[src_index], &tmp_deref->def);
+ 
+    b->cursor = nir_after_instr(instr);
+@@ -2998,7 +3003,8 @@ convert_rt_intrinsic_derefs_to_structs(struct nir_builder* b,
+    } else if (intr->intrinsic == nir_intrinsic_hit_object_trace_ray) {
+       src_index = 11;
+    } else if (intr->intrinsic == nir_intrinsic_execute_callable ||
+-              intr->intrinsic == nir_intrinsic_hit_object_execute_shader) {
++              intr->intrinsic == nir_intrinsic_hit_object_execute_shader ||
++              intr->intrinsic == nir_intrinsic_hit_object_get_attributes) {
+       src_index = 1;
+    } else {
+       return false;
+@@ -3135,6 +3141,12 @@ dxil_nir_wrap_rt_variables_in_structs(nir_shader* shader)
+             } else if (intr->intrinsic == nir_intrinsic_execute_callable) {
+                src_index = 1;
+                name_format = CALLABLE_DATA;
++            } else if (intr->intrinsic == nir_intrinsic_hit_object_get_attributes) {
++               /* A user-defined type, as DXC's
++                * BuiltInTriangleIntersectionAttributes.
++                */
++               src_index = 1;
++               name_format = RAY_ATTRIBUTES;
+             } else {
+                continue;
+             }
+diff --git a/godot-mesa/src/microsoft/compiler/nir_to_dxil.c b/godot-mesa/src/microsoft/compiler/nir_to_dxil.c
+index a8ef0be..8849736 100644
+--- a/godot-mesa/src/microsoft/compiler/nir_to_dxil.c
++++ b/godot-mesa/src/microsoft/compiler/nir_to_dxil.c
+@@ -436,12 +436,15 @@ enum dxil_intr {
+    DXIL_INTR_HIT_OBJECT_WORLD_RAY_DIRECTION = 276,
+    DXIL_INTR_HIT_OBJECT_OBJECT_RAY_ORIGIN = 277,
+    DXIL_INTR_HIT_OBJECT_OBJECT_RAY_DIRECTION = 278,
++   DXIL_INTR_HIT_OBJECT_OBJECT_TO_WORLD_3X4 = 279,
++   DXIL_INTR_HIT_OBJECT_WORLD_TO_OBJECT_3X4 = 280,
+    DXIL_INTR_HIT_OBJECT_GEOMETRY_INDEX = 281,
+    DXIL_INTR_HIT_OBJECT_INSTANCE_INDEX = 282,
+    DXIL_INTR_HIT_OBJECT_INSTANCE_ID = 283,
+    DXIL_INTR_HIT_OBJECT_PRIMITIVE_INDEX = 284,
+    DXIL_INTR_HIT_OBJECT_HIT_KIND = 285,
+    DXIL_INTR_HIT_OBJECT_SHADER_TABLE_INDEX = 286,
++   DXIL_INTR_HIT_OBJECT_ATTRIBUTES = 289,
+ 
+    DXIL_INTR_ALLOCATE_RAY_QUERY = 178,
+    DXIL_INTR_ALLOCATE_RAY_QUERY_2 = 258,
+@@ -5730,6 +5733,66 @@ emit_hit_object_load(struct ntd_context *ctx, nir_intrinsic_instr *intr,
+    return true;
+ }
+ 
++/* One column of HitObject::GetObjectToWorld3x4() / GetWorldToObject3x4(): as
++ * DXC, one dx.op.hitObject_StateMatrix per element, (row, column) of the 3x4
++ * matrix.
++ */
++static bool
++emit_hit_object_load_matrix(struct ntd_context *ctx, nir_intrinsic_instr *intr, int32_t dxil_intr)
++{
++   const struct dxil_func *func = dxil_get_function(&ctx->mod, "dx.op.hitObject_StateMatrix", DXIL_F32);
++   const struct dxil_value *opcode = dxil_module_get_int32_const(&ctx->mod, dxil_intr);
++   const struct dxil_value *hit_object = get_hit_object(ctx, intr);
++   const struct dxil_value *column = dxil_module_get_int32_const(&ctx->mod, nir_intrinsic_column(intr));
++   if (!func || !opcode || !hit_object || !column)
++      return false;
++
++   for (unsigned row = 0; row < intr->def.num_components; row++) {
++      const struct dxil_value *args[] = {
++         opcode,
++         hit_object,
++         dxil_module_get_int32_const(&ctx->mod, row),
++         column,
++      };
++      if (!args[2])
++         return false;
++
++      const struct dxil_value *value = dxil_emit_call(&ctx->mod, func, args, ARRAY_SIZE(args));
++      if (!value)
++         return false;
++
++      store_def(ctx, &intr->def, row, value);
++   }
++   return true;
++}
++
++/* HitObject::GetAttributes(): as DXC, dx.op.hitObject_Attributes writes the
++ * attributes into the call's own alloca (dxil_nir_lower_rt_payloads_to_temps()),
++ * of a user-defined type (dxil_nir_wrap_rt_variables_in_structs()), which the
++ * shader then loads.
++ */
++static bool
++emit_hit_object_get_attributes(struct ntd_context *ctx, nir_intrinsic_instr *intr)
++{
++   nir_deref_instr *attribs_deref = nir_src_as_deref(intr->src[1]);
++
++   const struct dxil_func *func = dxil_get_function_with_struct_type(&ctx->mod, "dx.op.hitObject_Attributes",
++                                                                     get_type_for_glsl_type(&ctx->mod, attribs_deref->type));
++   if (!func)
++      return false;
++
++   const struct dxil_value *args[] = {
++      dxil_module_get_int32_const(&ctx->mod, DXIL_INTR_HIT_OBJECT_ATTRIBUTES),
++      get_hit_object(ctx, intr),
++      ctx->scratchvars[attribs_deref->var->data.driver_location]
++   };
++
++   if (!args[0] || !args[1] || !args[2])
++      return false;
++
++   return dxil_emit_call_void(&ctx->mod, func, args, ARRAY_SIZE(args));
++}
++
+ static bool
+ emit_rq_initialize(struct ntd_context* ctx, nir_intrinsic_instr* intr)
+ {
+@@ -6326,6 +6389,12 @@ emit_intrinsic(struct ntd_context *ctx, nir_intrinsic_instr *intr)
+       return emit_hit_object_load(ctx, intr, DXIL_INTR_HIT_OBJECT_OBJECT_RAY_ORIGIN, DXIL_F32, true);
+    case nir_intrinsic_hit_object_get_object_ray_direction:
+       return emit_hit_object_load(ctx, intr, DXIL_INTR_HIT_OBJECT_OBJECT_RAY_DIRECTION, DXIL_F32, true);
++   case nir_intrinsic_hit_object_get_object_to_world:
++      return emit_hit_object_load_matrix(ctx, intr, DXIL_INTR_HIT_OBJECT_OBJECT_TO_WORLD_3X4);
++   case nir_intrinsic_hit_object_get_world_to_object:
++      return emit_hit_object_load_matrix(ctx, intr, DXIL_INTR_HIT_OBJECT_WORLD_TO_OBJECT_3X4);
++   case nir_intrinsic_hit_object_get_attributes:
++      return emit_hit_object_get_attributes(ctx, intr);
+    case nir_intrinsic_rq_initialize:
+       ctx->mod.feats.raytracing_tier_1_1 = 1;
+       return emit_rq_initialize(ctx, intr);
