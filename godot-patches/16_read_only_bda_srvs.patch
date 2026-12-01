@@ -1,0 +1,124 @@
+diff --git a/godot-mesa/src/compiler/nir/nir_intrinsics.py b/godot-mesa/src/compiler/nir/nir_intrinsics.py
+index 6cd5a10..3105b83 100644
+--- a/godot-mesa/src/compiler/nir/nir_intrinsics.py
++++ b/godot-mesa/src/compiler/nir/nir_intrinsics.py
+@@ -878,7 +878,7 @@ intrinsic("vulkan_resource_index", src_comp=[1], dest_comp=0,
+ intrinsic("vulkan_resource_reindex", src_comp=[0, 1], dest_comp=0,
+           indices=[DESC_TYPE], flags=[CAN_ELIMINATE, CAN_REORDER])
+ intrinsic("load_vulkan_descriptor", src_comp=[-1], dest_comp=0,
+-          indices=[DESC_TYPE], flags=[CAN_ELIMINATE, CAN_REORDER])
++          indices=[DESC_TYPE, ACCESS], flags=[CAN_ELIMINATE, CAN_REORDER])
+ 
+ # atomic intrinsics
+ #
+diff --git a/godot-mesa/src/microsoft/compiler/nir_to_dxil.c b/godot-mesa/src/microsoft/compiler/nir_to_dxil.c
+index 8849736..b3b4161 100644
+--- a/godot-mesa/src/microsoft/compiler/nir_to_dxil.c
++++ b/godot-mesa/src/microsoft/compiler/nir_to_dxil.c
+@@ -5044,6 +5044,11 @@ emit_load_vulkan_descriptor(struct ntd_context *ctx, nir_intrinsic_instr *intr)
+ 
+       handle = emit_createhandle_call_dynamic(ctx, resource_class, space, binding, index_value, false);
+    } else {
++      /* A read-only buffer device address load (dxil_spirv_nir_lower_buffer_device_address). */
++      if (resource_class == DXIL_RESOURCE_CLASS_UAV &&
++          (nir_intrinsic_access(intr) & ACCESS_NON_WRITEABLE))
++         resource_class = DXIL_RESOURCE_CLASS_SRV;
++
+       const struct dxil_value *heap_index_value = get_src(ctx, &intr->src[0], 0, nir_type_uint32);
+       if (!heap_index_value)
+          return false;
+diff --git a/godot-mesa/src/microsoft/spirv_to_dxil/dxil_spirv_nir.c b/godot-mesa/src/microsoft/spirv_to_dxil/dxil_spirv_nir.c
+index 33f58fe..6faefba 100644
+--- a/godot-mesa/src/microsoft/spirv_to_dxil/dxil_spirv_nir.c
++++ b/godot-mesa/src/microsoft/spirv_to_dxil/dxil_spirv_nir.c
+@@ -1024,7 +1024,8 @@ dxil_spirv_nir_passes(nir_shader *nir,
+               conf->push_constant_cbv.base_shader_register,
+               &push_constant_size);
+ 
+-   NIR_PASS(_, nir, dxil_spirv_nir_lower_buffer_device_address);
++   NIR_PASS(_, nir, dxil_spirv_nir_lower_buffer_device_address,
++            conf->read_only_buffer_device_addresses_as_srvs);
+    NIR_PASS(_, nir, nir_lower_explicit_io, nir_var_mem_ubo | nir_var_mem_ssbo,
+               nir_address_format_32bit_index_offset);
+    NIR_PASS(_, nir, nir_lower_explicit_io, nir_var_mem_global,
+diff --git a/godot-mesa/src/microsoft/spirv_to_dxil/dxil_spirv_nir.h b/godot-mesa/src/microsoft/spirv_to_dxil/dxil_spirv_nir.h
+index 580d706..7dfb71c 100644
+--- a/godot-mesa/src/microsoft/spirv_to_dxil/dxil_spirv_nir.h
++++ b/godot-mesa/src/microsoft/spirv_to_dxil/dxil_spirv_nir.h
+@@ -80,7 +80,7 @@ bool
+ dxil_spirv_nir_lower_bindless(nir_shader *nir, struct dxil_spirv_nir_lower_bindless_options *options);
+ 
+ bool
+-dxil_spirv_nir_lower_buffer_device_address(nir_shader *nir);
++dxil_spirv_nir_lower_buffer_device_address(nir_shader *nir, bool read_only_as_srvs);
+ 
+ bool
+ dxil_spirv_nir_lower_yz_flip(nir_shader *shader,
+diff --git a/godot-mesa/src/microsoft/spirv_to_dxil/dxil_spirv_nir_lower_bindless.c b/godot-mesa/src/microsoft/spirv_to_dxil/dxil_spirv_nir_lower_bindless.c
+index 9bcd361..41e13e4 100644
+--- a/godot-mesa/src/microsoft/spirv_to_dxil/dxil_spirv_nir_lower_bindless.c
++++ b/godot-mesa/src/microsoft/spirv_to_dxil/dxil_spirv_nir_lower_bindless.c
+@@ -256,10 +256,15 @@ dxil_spirv_nir_lower_bindless(nir_shader *nir, struct dxil_spirv_nir_lower_bindl
+ 
+ /* Given a global deref chain that starts as a pointer value and ends with a load/store/atomic,
+  * create a new SSBO deref chain. The new chain starts with a load_vulkan_descriptor, then casts
+- * the resulting vec2 to an SSBO deref. */
++ * the resulting vec2 to an SSBO deref.
++ *
++ * The pointer holds the heap index of the buffer's raw UAV. With read_only_as_srvs, a load from
++ * a NonWritable block takes the buffer's raw SRV at the next heap index instead, as a read-only
++ * storage buffer binding does. */
+ static bool
+ lower_buffer_device_address(nir_builder *b, nir_intrinsic_instr *intr, void *data)
+ {
++   const bool read_only_as_srvs = *(const bool *)data;
+    switch (intr->intrinsic) {
+    case nir_intrinsic_load_deref:
+    case nir_intrinsic_store_deref:
+@@ -285,8 +290,16 @@ lower_buffer_device_address(nir_builder *b, nir_intrinsic_instr *intr, void *dat
+    nir_def *offset = nir_unpack_64_2x32_split_x(b, pointer);
+    nir_def *index = nir_iand_imm(b, nir_unpack_64_2x32_split_y(b, pointer), 0xffffff);
+ 
++   enum gl_access_qualifier access = 0;
++   if (read_only_as_srvs && intr->intrinsic == nir_intrinsic_load_deref &&
++       (nir_intrinsic_access(intr) & ACCESS_NON_WRITEABLE)) {
++      index = nir_iadd_imm(b, index, 1);
++      access = ACCESS_NON_WRITEABLE;
++   }
++
+    nir_def *descriptor = nir_load_vulkan_descriptor(b, 2, 32, nir_vec2(b, index, offset),
+-                                                    .desc_type = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER);
++                                                    .desc_type = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
++                                                    .access = access);
+    nir_deref_instr *head = nir_build_deref_cast_with_alignment(b, descriptor, nir_var_mem_ssbo, old_head->type,
+                                                                old_head->cast.ptr_stride,
+                                                                old_head->cast.align_mul,
+@@ -305,10 +318,10 @@ lower_buffer_device_address(nir_builder *b, nir_intrinsic_instr *intr, void *dat
+ }
+ 
+ bool
+-dxil_spirv_nir_lower_buffer_device_address(nir_shader *nir)
++dxil_spirv_nir_lower_buffer_device_address(nir_shader *nir, bool read_only_as_srvs)
+ {
+    return nir_shader_intrinsics_pass(nir, lower_buffer_device_address,
+                                      nir_metadata_control_flow |
+                                      nir_metadata_loop_analysis,
+-                                     NULL);
++                                     &read_only_as_srvs);
+ }
+diff --git a/godot-mesa/src/microsoft/spirv_to_dxil/spirv_to_dxil.h b/godot-mesa/src/microsoft/spirv_to_dxil/spirv_to_dxil.h
+index 0d10644..0b1138c 100644
+--- a/godot-mesa/src/microsoft/spirv_to_dxil/spirv_to_dxil.h
++++ b/godot-mesa/src/microsoft/spirv_to_dxil/spirv_to_dxil.h
+@@ -192,6 +192,11 @@ struct dxil_spirv_runtime_conf {
+    // if they are found not to be written
+    bool inferred_read_only_images_as_srvs;
+ 
++   // A read-only access through a buffer device address (a load from a pointer
++   // to a NonWritable block) goes through an SRV: the caller places a raw SRV of
++   // the buffer at the descriptor heap index that follows the buffer's raw UAV.
++   bool read_only_buffer_device_addresses_as_srvs;
++
+    // Force sample rate shading on a fragment shader
+    bool force_sample_rate_shading;
+ 
