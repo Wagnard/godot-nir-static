@@ -1,0 +1,23 @@
+diff --git a/godot-mesa/src/microsoft/compiler/dxil_function.c b/godot-mesa/src/microsoft/compiler/dxil_function.c
+--- a/godot-mesa/src/microsoft/compiler/dxil_function.c
++++ b/godot-mesa/src/microsoft/compiler/dxil_function.c
+@@ -81,8 +81,8 @@
+ {"dx.op.gsInstanceID", "i", "i", DXIL_ATTR_KIND_READ_NONE},
+ {"dx.op.viewID", "i", "i", DXIL_ATTR_KIND_READ_NONE},
+ {"dx.op.domainLocation", "f", "ic", DXIL_ATTR_KIND_READ_NONE},
+-{"dx.op.legacyF16ToF32", "f", "ii", DXIL_ATTR_KIND_READ_ONLY},
+-{"dx.op.legacyF32ToF16", "i", "if", DXIL_ATTR_KIND_READ_ONLY},
++{"dx.op.legacyF16ToF32", "f", "ii", DXIL_ATTR_KIND_READ_NONE},
++{"dx.op.legacyF32ToF16", "i", "if", DXIL_ATTR_KIND_READ_NONE},
+ {"dx.op.makeDouble", "g", "iii", DXIL_ATTR_KIND_READ_NONE},
+ {"dx.op.splitDouble", "G", "ig", DXIL_ATTR_KIND_READ_NONE},
+ {"dx.op.texture2DMSGetSamplePosition", "S", "i@i", DXIL_ATTR_KIND_READ_ONLY},
+@@ -99,7 +99,7 @@
+ {"dx.op.annotateHandle", "@", "i@P", DXIL_ATTR_KIND_READ_NONE},
+ {"dx.op.isHelperLane", "b", "i", DXIL_ATTR_KIND_READ_ONLY},
+ {"dx.op.waveIsFirstLane", "b", "i", DXIL_ATTR_KIND_NO_UNWIND},
+-{"dx.op.waveGetLaneIndex", "i", "i", DXIL_ATTR_KIND_READ_NONE},
++{"dx.op.waveGetLaneIndex", "i", "i", DXIL_ATTR_KIND_READ_ONLY},
+ {"dx.op.waveGetLaneCount", "i", "i", DXIL_ATTR_KIND_READ_NONE},
+ {"dx.op.waveReadLaneFirst", "O", "iO", DXIL_ATTR_KIND_NO_UNWIND},
+ {"dx.op.waveReadLaneAt", "O", "iOi", DXIL_ATTR_KIND_NO_UNWIND},
