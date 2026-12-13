@@ -127,7 +127,8 @@ jobs:
         if: ${{ matrix.platform == 'windows' && matrix.llvm == 'yes' }}
         run: |
           curl -L -O https://github.com/mstorsjo/llvm-mingw/releases/download/${{matrix.mingw_version}}.zip
-          unzip -q llvm-mingw-*.zip
+          # 7-Zip, on every Windows runner image: unzip is no longer on the PATH of this step's shell (PowerShell).
+          7z x -y -bso0 -bsp0 llvm-mingw-*.zip
           rm llvm-mingw-*.zip
           mv llvm-mingw-* "$HOME/llvm-mingw"
           echo "$HOME/llvm-mingw/bin" >> $GITHUB_PATH
@@ -136,7 +137,7 @@ jobs:
         if: ${{ matrix.platform == 'windows' && matrix.mingw == 'yes' }}
         run: |
           curl -L -O https://github.com/brechtsanders/winlibs_mingw/releases/download/${{matrix.mingw_version}}.zip
-          unzip -q winlibs-*.zip
+          7z x -y -bso0 -bsp0 winlibs-*.zip
           rm winlibs-*.zip
           mv mingw* "$HOME/gcc-mingw"
           echo "$HOME/gcc-mingw/bin" >> $GITHUB_PATH
